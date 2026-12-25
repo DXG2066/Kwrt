@@ -1,0 +1,250 @@
+name: Build Kwrt 25.12 for Cudy TR3600 v1
+
+on:
+  workflow_dispatch:
+    inputs:
+      nocache:
+        description: 'Disable toolchain cache and do a clean rebuild'
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+env:
+  TZ: Asia/Shanghai
+  TARGET: mediatek_filogic
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    steps:
+      - name: Checkout this repo
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Free up disk space
+        run: |
+          df -hT
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /usr/local/share/boost /opt/hostedtoolcache/CodeQL
+          sudo docker image prune --all --force || true
+          df -hT
+
+      - name: Install build dependencies
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          sudo sed -i 's|mirror+file:/etc/apt/apt-mirrors.txt|https://archive.ubuntu.com/ubuntu|' /etc/apt/sources.list.d/ubuntu.sources 2>/dev/null || true
+          for i in 1 2 3; do
+            sudo apt-get update && break
+            echo "apt update failed, retry $i/3"; sleep 15
+          done
+          for i in 1 2 3; do
+            sudo apt-get install -y build-essential clang flex bison g++ gawk \
+              gcc-multilib g++-multilib gettext git libncurses-dev libssl-dev \
+              python3-setuptools rsync swig unzip zlib1g-dev file wget dwarves \
+              llvm python3-pyelftools libpython3-dev aria2 jq qemu-utils ccache rename \
+              libelf-dev device-tree-compiler libgmp3-dev libmpc-dev libfuse-dev zstd && break
+            echo "apt install failed, retry $i/3"; sleep 15
+          done
+          sudo timedatectl set-timezone "Asia/Shanghai"
+          git config --global user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git config --global user.name "github-actions[bot]"
+
+      - name: Clone OpenWrt (openwrt-25.12 branch)
+        run: |
+          git clone --depth 1 -b openwrt-25.12 https://github.com/openwrt/openwrt.git openwrt
+          sudo mkdir -p -m 777 /mnt/openwrt/build_dir openwrt/staging_dir
+          ln -sf /mnt/openwrt/build_dir openwrt/build_dir
+          sudo ln -sf "$PWD/openwrt/staging_dir" /mnt/openwrt/staging_dir
+
+      - name: Load Kwrt common and filogic configuration
+        env:
+          REPO_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          function git_clone_path() {
+            trap 'rm -rf "$tmpdir"' EXIT
+            branch="$1" rurl="$2" mv="$3"
+            [[ "$mv" != "mv" ]] && shift 2 || shift 3
+            rootdir="$PWD"
+            tmpdir="$(mktemp -d)" || exit 1
+            if [ ${#branch} -lt 10 ]; then
+              git clone -b "$branch" --depth 1 --filter=blob:none --sparse "$rurl" "$tmpdir"
+              cd "$tmpdir"
+            else
+              git clone --filter=blob:none --sparse "$rurl" "$tmpdir"
+              cd "$tmpdir"
+              git checkout "$branch"
+            fi
+            if [ "$?" != 0 ]; then
+              echo "error on $rurl"
+              exit 1
+            fi
+            git sparse-checkout init --cone
+            git sparse-checkout set $@
+            [[ "$mv" != "mv" ]] && cp -rn ./* "$rootdir/" || mv -n $@/* "$rootdir/$@/"
+            cd "$rootdir"
+          }
+          export -f git_clone_path
+
+          sed -i "1a REPO_TOKEN=${REPO_TOKEN}" devices/common/diy.sh
+          sed -i "1a TARGET=${TARGET}" devices/common/diy.sh
+
+          cp -rf devices/common/. openwrt/
+          cp -rf devices/${TARGET}/. openwrt/
+          cp -rf devices openwrt/
+
+          cd openwrt
+          chmod +x devices/common/diy.sh
+          /bin/bash devices/common/diy.sh
+
+          cp -f devices/common/.config .config
+          if [ -f "devices/${TARGET}/.config" ]; then
+            echo >> .config
+            cat "devices/${TARGET}/.config" >> .config
+          fi
+          if [ -f "devices/${TARGET}/diy.sh" ]; then
+            chmod +x "devices/${TARGET}/diy.sh"
+            /bin/bash "devices/${TARGET}/diy.sh"
+          fi
+          cp -Rf ./diy/* ./ || true
+
+          # Remove multi-profile / ImageBuilder flags so we build only Cudy TR3600 v1
+          sed -i -E '/^(CONFIG_TARGET_MULTI_PROFILE|CONFIG_TARGET_ALL_PROFILES|CONFIG_ALL_NONSHARED|CONFIG_IB|CONFIG_IB_STANDALONE|CONFIG_PACKAGE_wifi-scripts)=/d' .config
+
+          cat << 'EOF' >> .config
+
+          # ===== Single target: Cudy TR3600 v1 =====
+          # CONFIG_TARGET_MULTI_PROFILE is not set
+          # CONFIG_TARGET_ALL_PROFILES is not set
+          # CONFIG_ALL_NONSHARED is not set
+          # CONFIG_IB is not set
+          # CONFIG_IB_STANDALONE is not set
+          CONFIG_TARGET_mediatek=y
+          CONFIG_TARGET_mediatek_filogic=y
+          CONFIG_TARGET_mediatek_filogic_DEVICE_cudy_tr3600-v1=y
+
+          # ===== Build all matching kmods (.ipk) for offline/future use =====
+          CONFIG_ALL_KMODS=y
+
+          # ===== Preserve Wi-Fi scripts & PWM Fan control =====
+          CONFIG_PACKAGE_wifi-scripts=y
+          CONFIG_PACKAGE_kmod-hwmon-pwmfan=y
+          CONFIG_PACKAGE_luci-app-fan=y
+
+          # ===== VXLAN (AP bridge) =====
+          CONFIG_PACKAGE_kmod-vxlan=y
+          CONFIG_PACKAGE_vxlan=y
+          CONFIG_PACKAGE_luci-proto-vxlan=y
+
+          # ===== Pre-baked main-router kernel modules (lean user-space) =====
+          CONFIG_PACKAGE_kmod-tun=y
+          CONFIG_PACKAGE_kmod-nft-tproxy=y
+          CONFIG_PACKAGE_kmod-nft-socket=y
+          CONFIG_PACKAGE_kmod-nft-nat=y
+          CONFIG_PACKAGE_kmod-inet-diag=y
+          CONFIG_PACKAGE_kmod-netlink-diag=y
+          CONFIG_PACKAGE_kmod-wireguard=y
+          CONFIG_PACKAGE_kmod-usb3=y
+          CONFIG_PACKAGE_kmod-usb-storage=y
+          CONFIG_PACKAGE_kmod-usb-storage-uas=y
+          CONFIG_PACKAGE_kmod-fs-ext4=y
+          CONFIG_PACKAGE_kmod-fs-vfat=y
+          CONFIG_PACKAGE_kmod-fs-exfat=y
+          CONFIG_PACKAGE_kmod-fs-ntfs3=y
+          CONFIG_PACKAGE_kmod-fs-ksmbd=y
+          CONFIG_PACKAGE_kmod-sched-cake=y
+          CONFIG_PACKAGE_kmod-ifb=y
+
+          # ===== Lightweight network diagnostics =====
+          CONFIG_PACKAGE_ethtool=y
+          EOF
+
+      - name: Apply Kwrt patches (including TR3600 EEE fix)
+        run: |
+          cd openwrt
+          cp -rn devices/common/patches "devices/${TARGET}/"
+          if [ -n "$(ls -A devices/${TARGET}/patches/*.bin.patch 2>/dev/null)" ]; then
+            git apply devices/${TARGET}/patches/*.bin.patch
+          fi
+          find "devices/${TARGET}/patches" -maxdepth 1 -type f -name '*.revert.patch' -print0 | sort -z | xargs -r -I % -t -0 -n 1 sh -c "patch -d './' -R --no-backup-if-mismatch -p1 -F 1 -i '%'"
+          find "devices/${TARGET}/patches" -maxdepth 1 -type f -name '*.patch' ! -name '*.revert.patch' ! -name '*.bin.patch' -print0 | sort -z | xargs -r -I % -t -0 -n 1 sh -c "patch -d './' --no-backup-if-mismatch -p1 -F 1 -i '%'"
+
+      - name: Defconfig and verify key options
+        run: |
+          cd openwrt
+          make defconfig
+          sed -n '/# Wireless Drivers/,/# end of Wireless Drivers/p' .config | sed -e 's/=m/=n/' >> .config
+          sed -i "s/\(kmod-qca.*\)=m/\1=n/" .config
+          make defconfig
+          echo "=== Key config check ==="
+          grep -E "^(CONFIG_TARGET_mediatek_filogic_DEVICE_cudy_tr3600-v1|CONFIG_ALL_KMODS|CONFIG_PACKAGE_kmod-hwmon-pwmfan|CONFIG_PACKAGE_luci-app-fan|CONFIG_PACKAGE_kmod-vxlan|CONFIG_PACKAGE_vxlan|CONFIG_PACKAGE_luci-proto-vxlan|CONFIG_PACKAGE_ethtool)=" .config
+
+      - name: Prepare Cache Action
+        run: |
+          git clone --depth 1 https://github.com/stupidloud/cachewrtbuild.git .github/actions/cachewrtbuild
+          sed -i 's/post-if:.*/post-if: "!cancelled() \&\& env.SAVE_CACHE == '\''true'\''"/' .github/actions/cachewrtbuild/action.yml
+
+      - name: Cache toolchain
+        id: cache
+        uses: ./.github/actions/cachewrtbuild
+        with:
+          ccache: 'false'
+          mixkey: kwrt-tr3600-v1
+          clean: ${{ inputs.nocache }}
+          prefix: ${{ github.workspace }}/openwrt
+
+      - name: Download sources
+        run: |
+          cd openwrt
+          make download -j$(nproc)
+
+      - name: Compile Kwrt firmware and all kmods
+        run: |
+          cd openwrt
+          THREADS=$(($(nproc)+1))
+          BUILD_STATUS=0
+          if ! make -j"${THREADS}" IGNORE_ERRORS=m; then
+            echo "::warning::Parallel build failed, retrying with make -j1 V=s IGNORE_ERRORS=m"
+            make -j1 V=s IGNORE_ERRORS=m || BUILD_STATUS=1
+          fi
+          rm -rf staging_dir/toolchain-*/bin/*openwrt-linux-musl-lto-dump
+          rm -rf staging_dir/toolchain-*/initial
+          if find staging_dir -maxdepth 3 -name ".toolchain_compile" 2>/dev/null | grep -q . \
+             || [ "${{ steps.cache.outputs.hit }}" = "true" ]; then
+            echo "SAVE_CACHE=true" >> "$GITHUB_ENV"
+          fi
+          exit $BUILD_STATUS
+
+      - name: Package firmware and kmods
+        run: |
+          mkdir -p release-out
+          cp openwrt/bin/targets/mediatek/filogic/*tr3600*sysupgrade.bin release-out/
+          cp openwrt/bin/targets/mediatek/filogic/sha256sums release-out/ || true
+          cp openwrt/bin/targets/mediatek/filogic/profiles.json release-out/ || true
+          if [ -d openwrt/bin/targets/mediatek/filogic/kmods ]; then
+            tar -czf release-out/kwrt-tr3600-v1-kmods.tar.gz -C openwrt/bin/targets/mediatek/filogic kmods
+          fi
+          if [ -d openwrt/bin/targets/mediatek/filogic/packages ]; then
+            tar -czf release-out/kwrt-tr3600-v1-packages.tar.gz -C openwrt/bin/targets/mediatek/filogic packages
+          fi
+          ls -lh release-out/
+
+      - name: Upload firmware artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: kwrt-tr3600-v1
+          path: release-out/*
+          retention-days: 30
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="kwrt-tr3600-v1-$(date +%Y%m%d-%H%M)"
+          gh release create "$TAG" release-out/* \
+            --title "Kwrt 25.12 for Cudy TR3600 v1 ($TAG)" \
+            --notes "Kwrt 25.12 lean build for Cudy TR3600 v1 with RTL8221B/internal PHY EEE fix, PWM fan control (kmod-hwmon-pwmfan + luci-app-fan), VXLAN, pre-baked main-router kmods, and full matching kmods archive. Default LAN IP: 10.0.0.1."
