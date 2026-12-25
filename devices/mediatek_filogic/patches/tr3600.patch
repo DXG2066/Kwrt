@@ -70,7 +70,7 @@ new file mode 100644
 index 00000000000000..d47e58414f631a
 --- /dev/null
 +++ b/target/linux/mediatek/dts/mt7987b-cudy-tr3600-v1.dts
-@@ -0,0 +1,292 @@
+@@ -0,0 +1,296 @@
 +// SPDX-License-Identifier: (GPL-2.0 OR MIT)
 +
 +/dts-v1/;
@@ -159,6 +159,8 @@ index 00000000000000..d47e58414f631a
 +	phy1: phy@1 {
 +		compatible = "ethernet-phy-ieee802.3-c45";
 +		reg = <1>;
++		eee-broken-100tx;
++		eee-broken-1000t;
 +		reset-assert-us = <100000>;
 +		reset-deassert-us = <100000>;
 +		reset-gpios = <&pio 42 GPIO_ACTIVE_LOW>;
@@ -169,6 +171,8 @@ index 00000000000000..d47e58414f631a
 +	phy15: phy@15 {
 +		compatible = "ethernet-phy-ieee802.3-c45";
 +		reg = <15>;
++		eee-broken-100tx;
++		eee-broken-1000t;
 +	};
 +};
 +
