@@ -222,14 +222,18 @@ jobs:
       - name: Package firmware and kmods
         run: |
           mkdir -p release-out
+          echo "=== Output directory contents ==="
+          ls -la openwrt/bin/targets/mediatek/filogic/
           cp openwrt/bin/targets/mediatek/filogic/*tr3600*sysupgrade.bin release-out/
           cp openwrt/bin/targets/mediatek/filogic/sha256sums release-out/ || true
           cp openwrt/bin/targets/mediatek/filogic/profiles.json release-out/ || true
-          if [ -d openwrt/bin/targets/mediatek/filogic/kmods ]; then
-            tar -czf release-out/kwrt-tr3600-v1-kmods.tar.gz -C openwrt/bin/targets/mediatek/filogic kmods
-          fi
-          if [ -d openwrt/bin/targets/mediatek/filogic/packages ]; then
-            tar -czf release-out/kwrt-tr3600-v1-packages.tar.gz -C openwrt/bin/targets/mediatek/filogic packages
+          cp openwrt/.config release-out/kwrt-tr3600-v1.config || true
+          KMOD_DIRS=$(find openwrt/bin/targets/mediatek/filogic -mindepth 1 -maxdepth 1 -type d -printf '%f\n')
+          if [ -n "$KMOD_DIRS" ]; then
+            tar -czf release-out/kwrt-tr3600-v1-kmods.tar.gz -C openwrt/bin/targets/mediatek/filogic $KMOD_DIRS
+          else
+            echo "::error::No kmods/packages directory found under openwrt/bin/targets/mediatek/filogic"
+            exit 1
           fi
           ls -lh release-out/
 
