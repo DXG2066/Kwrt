@@ -161,6 +161,18 @@ jobs:
 
           # ===== Lightweight network diagnostics =====
           CONFIG_PACKAGE_ethtool=y
+
+          # ===== Firmware branding (DXG2066/Kwrt for Cudy-tr3600) =====
+          CONFIG_VERSIONOPT=y
+          CONFIG_VERSION_DIST="Kwrt"
+          CONFIG_VERSION_NUMBER="25.12"
+          CONFIG_VERSION_MANUFACTURER="DXG2066"
+          CONFIG_VERSION_MANUFACTURER_URL="https://github.com/DXG2066/Kwrt"
+          CONFIG_VERSION_HOME_URL="https://github.com/DXG2066/Kwrt"
+          CONFIG_VERSION_BUG_URL="https://github.com/DXG2066/Kwrt/issues"
+          CONFIG_VERSION_SUPPORT_URL="https://github.com/DXG2066/Kwrt"
+          CONFIG_VERSION_FILENAMES=n
+          CONFIG_VERSION_CODE_FILENAMES=n
           EOF
 
       - name: Apply Kwrt patches (including TR3600 EEE fix)
@@ -172,6 +184,41 @@ jobs:
           fi
           find "devices/${TARGET}/patches" -maxdepth 1 -type f -name '*.revert.patch' -print0 | sort -z | xargs -r -I % -t -0 -n 1 sh -c "patch -d './' -R --no-backup-if-mismatch -p1 -F 1 -i '%'"
           find "devices/${TARGET}/patches" -maxdepth 1 -type f -name '*.patch' ! -name '*.revert.patch' ! -name '*.bin.patch' -print0 | sort -z | xargs -r -I % -t -0 -n 1 sh -c "patch -d './' --no-backup-if-mismatch -p1 -F 1 -i '%'"
+
+      - name: Customize firmware branding and LuCI footer
+        run: |
+          cd openwrt
+          sed -i "s|^DISTRIB_DESCRIPTION=.*|DISTRIB_DESCRIPTION='DXG2066/%D (Cudy-tr3600) %V %C'|" package/base-files/files/etc/openwrt_release
+          sed -i 's|^OPENWRT_RELEASE=.*|OPENWRT_RELEASE="DXG2066/%D (Cudy-tr3600) %V %C"|' package/base-files/files/etc/os-release
+          python3 - << 'PYBRAND'
+          import glob, re
+          from pathlib import Path
+
+          footer_new = (
+              '<span>\n'
+              '\t\t\t\tPowered by\n'
+              '\t\t\t\t<a href="https://github.com/DXG2066/Kwrt" target="_blank" rel="noreferrer">\n'
+              '\t\t\t\t\tDXG2066/Kwrt</a>\n'
+              '\t\t\t\t/\n'
+              '\t\t\t\t<a href="{{ entityencode(version.disturl ?? \'https://github.com/DXG2066/Kwrt\', true) }}" target="_blank" rel="noreferrer">\n'
+              '\t\t\t\t\tKwrt (Cudy-tr3600) {{ version.distversion }} ({{ version.distrevision }})</a>\n'
+              '\t\t\t\t{% if (lua_active): %}\n'
+              '\t\t\t\t\t/ {{ _(\'Lua compatibility mode active\') }}\n'
+              '\t\t\t\t{% endif %}\n'
+              '\t\t\t</span>'
+          )
+
+          files = sorted({str(Path(p).resolve()) for p in glob.glob('feeds/**/themes/bootstrap/footer.ut', recursive=True)})
+          print('Found bootstrap footer.ut files:', files)
+          assert files, 'No bootstrap footer.ut found under feeds/'
+          for f in files:
+              p = Path(f)
+              txt = p.read_text(encoding='utf-8')
+              new_txt, n = re.subn(r'<span>\s*Powered by.*?</span>', footer_new, txt, count=1, flags=re.S)
+              assert n == 1, f'Failed to patch footer span in {f}'
+              p.write_text(new_txt, encoding='utf-8')
+              print('Patched footer:', f)
+          PYBRAND
 
       - name: Defconfig and verify key options
         run: |
